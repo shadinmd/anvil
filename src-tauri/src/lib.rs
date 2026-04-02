@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 use tauri::AppHandle;
 use tauri::Emitter;
-use tauri::Manager;
 
 static PTY_MASTER: Lazy<Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>> =
     Lazy::new(|| Arc::new(Mutex::new(None)));
@@ -106,13 +105,17 @@ pub fn run() {
             let quit_i = PredefinedMenuItem::quit(handle, None)?;
             let close_i = PredefinedMenuItem::close_window(handle, None)?;
             let fullscreen_i = PredefinedMenuItem::fullscreen(handle, Some("CmdOrCtrl+F"))?;
+            let copy_i = PredefinedMenuItem::copy(handle, None)?;
+            let paste_i = PredefinedMenuItem::paste(handle, None)?;
 
             // We omit the "Hide" menu item here to disable Cmd+H
             let app_menu = Submenu::with_items(handle, "Anvil", true, &[&quit_i, &close_i])?;
 
+            let edit_menu = Submenu::with_items(handle, "Edit", true, &[&copy_i, &paste_i])?;
+
             let view_menu = Submenu::with_items(handle, "View", true, &[&fullscreen_i])?;
 
-            let menu = Menu::with_items(handle, &[&app_menu, &view_menu])?;
+            let menu = Menu::with_items(handle, &[&app_menu, &edit_menu, &view_menu])?;
             app.set_menu(menu)?;
 
             Ok(())

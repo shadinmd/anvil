@@ -1,6 +1,7 @@
 import { FC, useEffect, useRef } from "react";
 import { Terminal as XTerminal } from "xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { ClipboardAddon } from "@xterm/addon-clipboard";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "xterm/css/xterm.css";
@@ -49,7 +50,9 @@ const Terminal: FC<TerminalProps> = ({ className }) => {
     });
 
     const fitAddon = new FitAddon();
+    const clipboardAddon = new ClipboardAddon();
     term.loadAddon(fitAddon);
+    term.loadAddon(clipboardAddon);
 
     term.open(ref.current);
     fitAddon.fit();
@@ -61,21 +64,6 @@ const Terminal: FC<TerminalProps> = ({ className }) => {
       const { key, metaKey, altKey, code } = event;
 
       if (metaKey) {
-        if (key === "c") {
-          const selection = term.getSelection();
-          if (selection) {
-            navigator.clipboard.writeText(selection);
-            return false;
-          }
-        }
-        if (key === "v") {
-          navigator.clipboard.readText().then((text) => {
-            if (text) {
-              invoke("write_to_pty", { data: text });
-            }
-          });
-          return false;
-        }
         if (
           (key >= "1" && key <= "9") ||
           ["h", "j", "k", "l", "i"].includes(key)
