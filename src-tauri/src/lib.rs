@@ -1,22 +1,23 @@
 use once_cell::sync::Lazy;
 use portable_pty::{CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 use tauri::AppHandle;
 use tauri::Emitter;
 
-static PTY_MASTER: Lazy<Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>> =
-    Lazy::new(|| Arc::new(Mutex::new(None)));
+static PTY_MASTER: Lazy<Arc<Mutex<HashMap<String, Box<dyn MasterPty + Send>>>>> =
+    Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
 
-static PTY_WRITER: Lazy<Arc<Mutex<Option<Box<dyn Write + Send>>>>> =
-    Lazy::new(|| Arc::new(Mutex::new(None)));
+static PTY_WRITER: Lazy<Arc<Mutex<HashMap<String, Box<dyn Write + Send>>>>> =
+    Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
 
 #[tauri::command]
-fn start_shell(app: AppHandle, rows: u16, cols: u16) {
+fn start_shell(app: AppHandle, pane_id: String, rows: u16, cols: u16) {
     {
         let master = PTY_MASTER.lock().unwrap();
-        if master.is_some() {
+        if master.contains_key(&pane_id) {
             return;
         }
     }
@@ -50,20 +51,22 @@ fn start_shell(app: AppHandle, rows: u16, cols: u16) {
     let reader = pair.master.try_clone_reader().unwrap();
     let writer = pair.master.take_writer().unwrap();
 
-    *PTY_MASTER.lock().unwrap() = Some(pair.master);
-    *PTY_WRITER.lock().unwrap() = Some(writer);
+    PTY_MASTER.lock().unwrap().insert(pane_id.clone(), pair.master);
+    PTY_WRITER.lock().unwrap().insert(pane_id.clone(), writer);
 
     let app_handle = app.clone();
+    let reader_pane_id = pane_id.clone();
 
     std::thread::spawn(move || {
         let mut buffer = [0u8; 4096];
         let mut reader = reader;
+        let event_name = format!("terminal:data:{}", reader_pane_id);
 
         loop {
             match reader.read(&mut buffer) {
                 Ok(n) if n > 0 => {
                     let data = String::from_utf8_lossy(&buffer[..n]).to_string();
-                    let _ = app_handle.emit("terminal:data", data);
+                    let _ = app_handle.emit(&event_name, data);
                 }
                 _ => break,
             }
@@ -71,23 +74,27 @@ fn start_shell(app: AppHandle, rows: u16, cols: u16) {
     });
 
     let app_handle_for_wait = app.clone();
+    let wait_pane_id = pane_id.clone();
     std::thread::spawn(move || {
         let _ = child.wait();
-        app_handle_for_wait.exit(0);
+        // Clean up HashMaps when child dies
+        PTY_MASTER.lock().unwrap().remove(&wait_pane_id);
+        PTY_WRITER.lock().unwrap().remove(&wait_pane_id);
+        let _ = app_handle_for_wait.emit(&format!("terminal:exit:{}", wait_pane_id), ());
     });
 }
 
 #[tauri::command]
-fn write_to_pty(data: String) {
-    if let Some(writer) = PTY_WRITER.lock().unwrap().as_mut() {
+fn write_to_pty(pane_id: String, data: String) {
+    if let Some(writer) = PTY_WRITER.lock().unwrap().get_mut(&pane_id) {
         let _ = writer.write_all(data.as_bytes());
         let _ = writer.flush();
     }
 }
 
 #[tauri::command]
-fn resize_pty(rows: u16, cols: u16) {
-    if let Some(master) = PTY_MASTER.lock().unwrap().as_mut() {
+fn resize_pty(pane_id: String, rows: u16, cols: u16) {
+    if let Some(master) = PTY_MASTER.lock().unwrap().get_mut(&pane_id) {
         let _ = master.resize(PtySize {
             rows,
             cols,
@@ -95,6 +102,12 @@ fn resize_pty(rows: u16, cols: u16) {
             pixel_height: 0,
         });
     }
+}
+
+#[tauri::command]
+fn close_pty(pane_id: String) {
+    PTY_MASTER.lock().unwrap().remove(&pane_id);
+    PTY_WRITER.lock().unwrap().remove(&pane_id);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -123,7 +136,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_shell,
             write_to_pty,
-            resize_pty
+            resize_pty,
+            close_pty
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
