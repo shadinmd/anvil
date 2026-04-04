@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import PaneRenderer from "./components/PaneRenderer";
+import StatusBar from "./components/StatusBar";
+import FuzzyPicker from "./components/FuzzyPicker";
+import NewProjectModal from "./components/NewProjectModal";
+import StartupScreen from "./components/StartupScreen";
 import { useTerminalStore } from "./store";
 import { useTmuxShortcuts } from "./hooks/useTmuxShortcuts";
 import { cn } from "./lib/utils";
@@ -9,15 +13,27 @@ const App = () => {
   const appWindow = getCurrentWindow();
   appWindow.setTheme("dark");
 
-  const project = useTerminalStore((state) => state.project);
-  const activePaneId = useTerminalStore((state) => state.activePaneId);
+  const projects = useTerminalStore((state) => state.projects);
+  const activeProjectId = useTerminalStore((state) => state.activeProjectId);
+  const activeProject = projects.find((p) => p.id === activeProjectId);
+  const activePaneId = activeProject?.activePaneId;
   const setActivePane = useTerminalStore((state) => state.setActivePane);
-  const switchWindow = useTerminalStore((state) => state.switchWindow);
-  const activeWindow = project.windows.find(
-    (w) => w.id === project.activeWindowId,
+  const fuzzyPickerConfig = useTerminalStore(
+    (state) => state.fuzzyPickerConfig,
+  );
+  const setFuzzyPickerConfig = useTerminalStore(
+    (state) => state.setFuzzyPickerConfig,
   );
 
-  const { waitingForCommand } = useTmuxShortcuts();
+  const activeWindow = activeProject?.windows.find(
+    (w) => w.id === activeProject.activeWindowId,
+  );
+
+  useEffect(() => {
+    useTerminalStore.getState().initialize();
+  }, []);
+
+  useTmuxShortcuts();
 
   useEffect(() => {
     if (
@@ -30,48 +46,56 @@ const App = () => {
   }, [activePaneId, activeWindow, setActivePane]);
 
   return (
-    <main className="bg-black h-screen w-screen overflow-hidden flex flex-col p-2 pt-0 box-border">
-      <div className="flex-1 w-full min-h-0 relative">
-        {activeWindow && <PaneRenderer node={activeWindow.rootPane} />}
-      </div>
+    <main className="bg-[#080808] h-screen w-screen overflow-hidden flex flex-col box-border p-2 gap-2">
+      {activeProject ? (
+        <>
+          <div className="flex-1 w-full min-h-0 relative">
+            {activeWindow && <PaneRenderer node={activeWindow.rootPane} />}
+          </div>
+          <StatusBar />
+        </>
+      ) : (
+        <StartupScreen />
+      )}
 
-      <div className="shrink-0 mt-2 h-8 bg-zinc-900/80 backdrop-blur-sm text-zinc-400 text-xs flex items-center px-4 font-mono rounded-lg border border-white/5 shadow-2xl">
-        <div className="flex-1 flex items-center gap-4 overflow-x-auto no-scrollbar">
-          <span className="text-blue-400 font-bold shrink-0"> ANVIL</span>
-          <span className="opacity-40 shrink-0">|</span>
-          <span className="shrink-0">{project.name}</span>
-          <span className="opacity-40 shrink-0">|</span>
-          <div className="flex items-center gap-2">
-            {project.windows.map((win) => (
-              <button
-                key={win.id}
-                onClick={() => switchWindow(win.id)}
-                className={cn(
-                  "px-2 py-0.5 rounded transition-colors whitespace-nowrap flex items-center gap-1.5",
-                  win.id === project.activeWindowId
-                    ? "text-blue-400 font-bold bg-blue-400/10"
-                    : "text-zinc-500 hover:text-zinc-300 hover:bg-white/5",
-                )}
-              >
-                <span>{win.name}</span>
-                <span className="opacity-40 font-normal text-[10px]">
-                  {win.type === "editor" ? "󰿏" : "󰆍"}
+      <NewProjectModal />
+
+      {fuzzyPickerConfig && (
+        <FuzzyPicker
+          isOpen={true}
+          onClose={() => setFuzzyPickerConfig(null)}
+          items={fuzzyPickerConfig.items}
+          searchKeys={fuzzyPickerConfig.searchKeys as any}
+          onSelect={(item) => {
+            fuzzyPickerConfig.onSelect(item);
+            setFuzzyPickerConfig(null);
+          }}
+          placeholder={fuzzyPickerConfig.placeholder}
+          renderItem={(item, isSelected, highlight) => {
+            if (fuzzyPickerConfig.renderItem) {
+              return fuzzyPickerConfig.renderItem(item, isSelected, highlight);
+            }
+            return (
+              <div className="flex items-center justify-between w-full">
+                <div className="flex items-center gap-3">
+                  {item.icon && <span className="opacity-40">{item.icon}</span>}
+                  <span>{item.name}</span>
+                </div>
+                <span
+                  className={cn(
+                    "text-[9px] uppercase px-1.5 py-0.5 rounded border",
+                    isSelected
+                      ? "border-blue-400/30 bg-blue-400/10"
+                      : "border-white/5 bg-white/5 text-zinc-500",
+                  )}
+                >
+                  {item.type}
                 </span>
-              </button>
-            ))}
-          </div>
-          <span className="opacity-40 shrink-0">|</span>
-          <span className="shrink-0">{activeWindow?.type}</span>
-        </div>
-        {waitingForCommand && (
-          <div className="flex items-center gap-2 shrink-0 ml-4">
-            <div className="w-2 h-2 rounded-full bg-yellow-500 animate-pulse" />
-            <span className="text-yellow-500 font-bold uppercase tracking-tighter">
-              Command Mode
-            </span>
-          </div>
-        )}
-      </div>
+              </div>
+            );
+          }}
+        />
+      )}
     </main>
   );
 };

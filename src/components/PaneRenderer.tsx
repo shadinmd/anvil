@@ -4,16 +4,29 @@ import {
   Group as PanelGroup,
   Separator as PanelResizeHandle,
 } from "react-resizable-panels";
-import { PaneNode } from "../store";
+import { PaneNode } from "../types/PaneNode";
 import Terminal from "./Terminal";
+import Editor from "./Editor";
+import { useTerminalStore } from "../store";
 
 interface PaneRendererProps {
   node: PaneNode;
 }
 
 const PaneRenderer: FC<PaneRendererProps> = ({ node }) => {
+  const windowType = useTerminalStore((state) => {
+    const activeProject = state.projects.find((p) => p.id === state.activeProjectId);
+    const activeWindow = activeProject?.windows.find(
+      (w) => w.id === activeProject.activeWindowId,
+    );
+    return activeWindow?.type || "terminal";
+  });
+
   if (node.type === "terminal") {
-    return <Terminal paneId={node.id} />;
+    if (windowType === "editor") {
+      return <Editor key={node.id} paneId={node.id} />;
+    }
+    return <Terminal key={node.id} paneId={node.id} />;
   }
 
   if (node.type === "split") {
@@ -30,7 +43,7 @@ const PaneRenderer: FC<PaneRendererProps> = ({ node }) => {
             </Panel>
             {index < node.children.length - 1 && (
               <PanelResizeHandle
-                className={`transition-colors duration-200 bg-gray-800 hover:bg-blue-500 ${node.direction === "horizontal" ? "w-1" : "h-1"}`}
+                className={`transition-colors duration-200 bg-white/5 hover:bg-blue-500/50 ${node.direction === "horizontal" ? "w-px mx-1" : "h-px my-1"}`}
               />
             )}
           </Fragment>

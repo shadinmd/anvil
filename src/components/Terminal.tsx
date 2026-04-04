@@ -25,12 +25,45 @@ const Terminal: FC<TerminalProps> = ({ paneId, className }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<HTMLDivElement | null>(null);
   const setActivePane = useTerminalStore((state) => state.setActivePane);
-  const activePaneId = useTerminalStore((state) => state.activePaneId);
-  const windowType = useTerminalStore((state) => {
-    const activeWindow = state.project.windows.find(
-      (w) => w.id === state.project.activeWindowId,
+  
+  const activePaneId = useTerminalStore((state) => {
+    const activeProject = state.projects.find((p) => p.id === state.activeProjectId);
+    return activeProject?.activePaneId;
+  });
+
+  const isCommandMode = useTerminalStore((state) => state.isCommandMode);
+  const fuzzyPickerConfig = useTerminalStore(
+    (state) => state.fuzzyPickerConfig,
+  );
+  const isNewProjectModalOpen = useTerminalStore(
+    (state) => state.isNewProjectModalOpen,
+  );
+  
+  const projectPath = useTerminalStore((state) => {
+    const activeProject = state.projects.find(
+      (p) => p.id === state.activeProjectId,
     );
-    return activeWindow?.type || "editor";
+    return activeProject?.path;
+  });
+
+  const isVimPane = useTerminalStore((state) => {
+    const activeProject = state.projects.find(
+      (p) => p.id === state.activeProjectId,
+    );
+    const activeWindow = activeProject?.windows.find(
+      (w) => w.id === activeProject.activeWindowId,
+    );
+    return activeWindow?.type === "vim" && activeWindow.rootPane.id === paneId;
+  });
+
+  const windowType = useTerminalStore((state) => {
+    const activeProject = state.projects.find(
+      (p) => p.id === state.activeProjectId,
+    );
+    const activeWindow = activeProject?.windows.find(
+      (w) => w.id === activeProject.activeWindowId,
+    );
+    return activeWindow?.type || "terminal";
   });
 
   useEffect(() => {
@@ -45,6 +78,7 @@ const Terminal: FC<TerminalProps> = ({ paneId, className }) => {
       isNew = true;
       const term = new XTerminal({
         allowProposedApi: true,
+        allowTransparency: true,
         cursorBlink: false,
         cursorStyle: "block",
         fontFamily: "Hack Nerd Font Mono, monospace",
@@ -52,11 +86,11 @@ const Terminal: FC<TerminalProps> = ({ paneId, className }) => {
         fontWeight: "600",
         macOptionIsMeta: true,
         theme: {
-          background: "#000000",
+          background: "rgba(0,0,0,0)",
           foreground: "#ffffff",
           cursor: "#ffffff",
           selectionBackground: "#334155",
-          black: "#000000",
+          black: "#18181b",
           red: "#ef4444",
           green: "#22c55e",
           yellow: "#eab308",
@@ -84,34 +118,39 @@ const Terminal: FC<TerminalProps> = ({ paneId, className }) => {
       terminalCache.set(paneId, cached);
 
       // Persistent listeners
-      cached.unlisteners.push(term.onData((data) => {
-        invoke("write_to_pty", { paneId, data });
-      }));
+      cached.unlisteners.push(
+        term.onData((data) => {
+          invoke("write_to_pty", { paneId, data });
+        }),
+      );
 
-      cached.unlisteners.push(term.onResize(({ rows, cols }) => {
-        invoke("resize_pty", { paneId, rows, cols });
-      }));
+      cached.unlisteners.push(
+        term.onResize(({ rows, cols }) => {
+          invoke("resize_pty", { paneId, rows, cols });
+        }),
+      );
 
       listen<string>(`terminal:data:${paneId}`, (event) => {
         term.write(event.payload);
-      }).then(unlisten => cached.unlisteners.push({ dispose: unlisten }));
+      }).then((unlisten) => cached.unlisteners.push({ dispose: unlisten }));
 
       listen<void>(`terminal:exit:${paneId}`, () => {
         useTerminalStore.getState().closePane(paneId);
         const c = terminalCache.get(paneId);
         if (c) {
-          c.unlisteners.forEach(u => typeof u === 'function' ? u() : u.dispose());
+          c.unlisteners.forEach((u) =>
+            typeof u === "function" ? u() : u.dispose(),
+          );
           c.term.dispose();
           terminalCache.delete(paneId);
         }
-      }).then(unlisten => cached.unlisteners.push({ dispose: unlisten }));
+      }).then((unlisten) => cached.unlisteners.push({ dispose: unlisten }));
     }
 
     const { term, fitAddon } = cached;
 
     // Attach to current DOM element
-    // Clear the element first to prevent double rendering artifacts
-    terminalRef.current.innerHTML = '';
+    terminalRef.current.innerHTML = "";
     term.open(terminalRef.current);
 
     const customKeyHandler = (event: KeyboardEvent) => {
@@ -137,10 +176,15 @@ const Terminal: FC<TerminalProps> = ({ paneId, className }) => {
           return false;
         }
         if (["h", "j", "k", "l", "i"].includes(key.toLowerCase())) {
-          if (windowType === "editor") {
-            invoke("write_to_pty", { paneId, data: `\x1b${key.toLowerCase()}` });
+          if (windowType === "vim") {
+            invoke("write_to_pty", {
+              paneId,
+              data: `\x1b${key.toLowerCase()}`,
+            });
           } else if (key.toLowerCase() !== "i") {
-            useTerminalStore.getState().focusDirection(key.toLowerCase() as any);
+            useTerminalStore
+              .getState()
+              .focusDirection(key.toLowerCase() as any);
           }
           return false;
         }
@@ -158,7 +202,8 @@ const Terminal: FC<TerminalProps> = ({ paneId, className }) => {
       return true;
     };
 
-    const keyHandlerDisposable = term.attachCustomKeyEventHandler(customKeyHandler);
+    const keyHandlerDisposable =
+      term.attachCustomKeyEventHandler(customKeyHandler);
 
     const resizeObserver = new ResizeObserver(() => {
       requestAnimationFrame(() => {
@@ -167,63 +212,125 @@ const Terminal: FC<TerminalProps> = ({ paneId, className }) => {
         } catch (e) {}
       });
     });
-    
+
     if (containerRef.current) {
       resizeObserver.observe(containerRef.current);
     }
 
+    const getActivePaneId = () => {
+      const s = useTerminalStore.getState();
+      const p = s.projects.find((proj) => proj.id === s.activeProjectId);
+      return p?.activePaneId;
+    };
+
     requestAnimationFrame(() => {
       fitAddon.fit();
-      if (useTerminalStore.getState().activePaneId === paneId) {
+      if (getActivePaneId() === paneId) {
         term.focus();
       }
       if (isNew) {
         setTimeout(() => {
-          invoke("start_shell", { paneId, rows: term.rows, cols: term.cols });
+          invoke("start_shell", {
+            paneId,
+            rows: term.rows,
+            cols: term.cols,
+            cwd: projectPath,
+            command: isVimPane ? "vi" : undefined,
+          });
         }, 50);
       }
     });
 
-    const handleFocus = () => {
-      if (useTerminalStore.getState().activePaneId === paneId) {
-        term.focus();
+    const attemptFocus = () => {
+      const state = useTerminalStore.getState();
+      if (
+        getActivePaneId() === paneId &&
+        !state.isCommandMode &&
+        !state.fuzzyPickerConfig &&
+        !state.isNewProjectModalOpen
+      ) {
+        requestAnimationFrame(() => {
+          term.focus();
+          setTimeout(() => {
+            if (getActivePaneId() === paneId) {
+              term.focus();
+            }
+          }, 100);
+        });
       }
     };
 
-    window.addEventListener("focus", handleFocus);
+    window.addEventListener("focus", attemptFocus);
 
     return () => {
-      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("focus", attemptFocus);
       resizeObserver.disconnect();
-      if (keyHandlerDisposable && typeof keyHandlerDisposable.dispose === 'function') {
+      if (
+        keyHandlerDisposable &&
+        typeof keyHandlerDisposable.dispose === "function"
+      ) {
         keyHandlerDisposable.dispose();
       }
-      // Detach xterm from the element before unmounting
       if (terminalRef.current) {
-        terminalRef.current.innerHTML = '';
+        terminalRef.current.innerHTML = "";
       }
     };
   }, [paneId, windowType]);
 
   useEffect(() => {
-    if (activePaneId === paneId) {
+    if (
+      activePaneId === paneId &&
+      !isCommandMode &&
+      !fuzzyPickerConfig &&
+      !isNewProjectModalOpen
+    ) {
       const cached = terminalCache.get(paneId);
       if (cached) {
-        // Ensure the focus call happens after any potential DOM attachment/re-fit
         requestAnimationFrame(() => {
           cached.term.focus();
+          setTimeout(() => {
+            const currentState = useTerminalStore.getState();
+            const currentProject = currentState.projects.find(p => p.id === currentState.activeProjectId);
+            if (
+              currentProject?.activePaneId === paneId &&
+              !currentState.isCommandMode &&
+              !currentState.fuzzyPickerConfig &&
+              !currentState.isNewProjectModalOpen
+            ) {
+              cached.term.focus();
+            }
+          }, 100);
         });
       }
     }
-  }, [activePaneId, paneId]);
+  }, [
+    activePaneId,
+    paneId,
+    isCommandMode,
+    fuzzyPickerConfig,
+    isNewProjectModalOpen,
+  ]);
 
   return (
     <div
-      ref={containerRef}
-      className={cn("w-full h-full overflow-hidden p-2.5 flex flex-col", className)}
-      onMouseDown={() => setActivePane(paneId)}
+      className={cn(
+        "w-full h-full p-1",
+        className,
+      )}
     >
-      <div ref={terminalRef} className="flex-1 min-h-0 w-full" />
+      <div
+        ref={containerRef}
+        className={cn(
+          "w-full h-full overflow-hidden pt-2 px-2 flex flex-col",
+          "bg-zinc-900/80 backdrop-blur-sm rounded-lg border border-white/5 shadow-2xl transition-all duration-200",
+          activePaneId === paneId
+            ? "ring-1 ring-blue-400/30 border-blue-400/20"
+            : "",
+        )}
+        onMouseDown={() => setActivePane(paneId)}
+      >
+        <div ref={terminalRef} className="flex-1 min-h-0 w-full" />
+      </div>
     </div>
   );
 };

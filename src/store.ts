@@ -2,83 +2,151 @@ import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import { invoke } from "@tauri-apps/api/core";
 
-export type PaneNode =
-  | {
-      id: string;
-      type: "terminal";
-    }
-  | {
-      id: string;
-      type: "split";
-      direction: "horizontal" | "vertical";
-      children: PaneNode[];
-      sizes: number[];
-    };
-
-export type Window = {
-  id: string;
-  name: string;
-  type: "editor" | "terminal";
-  rootPane: PaneNode;
-};
-
-export type Project = {
-  id: string;
-  name: string;
-  path: string;
-  windows: Window[];
-  activeWindowId: string;
-};
-
-interface TerminalState {
-  project: Project;
-  activePaneId: string | null;
-  setActivePane: (id: string) => void;
-  splitPane: (paneId: string, direction: "horizontal" | "vertical") => void;
-  closePane: (paneId: string) => void;
-  addWindow: (type: "editor" | "terminal") => void;
-  switchWindow: (windowId: string) => void;
-  setWindowType: (windowId: string, type: "editor" | "terminal") => void;
-  focusDirection: (direction: "h" | "j" | "k" | "l") => void;
-}
-
-const createInitialProject = (): Project => {
-  const rootPaneId = uuidv4();
-  const windowId = uuidv4();
-  return {
-    id: uuidv4(),
-    name: "Unsaved Project",
-    path: "",
-    activeWindowId: windowId,
-    windows: [
-      {
-        id: windowId,
-        name: "Window 1",
-        type: "terminal",
-        rootPane: {
-          id: rootPaneId,
-          type: "terminal",
-        },
-      },
-    ],
-  };
-};
+import { PaneNode } from "./types/PaneNode";
+import { Project } from "./types/Project";
+import { TerminalState } from "./types/TerminalState";
 
 export const useTerminalStore = create<TerminalState>((set) => ({
-  project: createInitialProject(),
-  activePaneId: null,
+  projects: [],
+  activeProjectId: "",
+  isCommandMode: false,
+  fuzzyPickerConfig: null,
+  isNewProjectModalOpen: false,
 
-  setActivePane: (id) => set({ activePaneId: id }),
+  setCommandMode: (isCommandMode) => set({ isCommandMode }),
+  setFuzzyPickerConfig: (config) => set({ fuzzyPickerConfig: config }),
+  setNewProjectModalOpen: (open) => set({ isNewProjectModalOpen: open }),
+
+  initialize: async () => {
+    try {
+      const projectsJson = await invoke<string>("load_projects");
+      const data = JSON.parse(projectsJson);
+      if (data && Array.isArray(data.projects)) {
+        set({
+          projects: data.projects,
+          activeProjectId: data.activeProjectId || "",
+        });
+      }
+    } catch (e) {
+      console.error("Failed to initialize store from disk:", e);
+    }
+  },
+
+  updateEditorState: (paneId, editorState) => {
+    set((state) => {
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
+      );
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      const project = newProjects[projectIndex];
+
+      project.editorStates[paneId] = {
+        ...(project.editorStates[paneId] || {
+          filePath: null,
+          showExplorer: true,
+        }),
+        ...editorState,
+      };
+
+      return { projects: newProjects };
+    });
+  },
+
+  createNewProject: (name, path) => {
+    const rootPaneId = uuidv4();
+    const windowId = uuidv4();
+    const newProject: Project = {
+      id: uuidv4(),
+      name,
+      path,
+      activeWindowId: windowId,
+      activePaneId: rootPaneId,
+      editorStates: {},
+      windows: [
+        {
+          id: windowId,
+          name: "Window 1",
+          type: "terminal",
+          rootPane: {
+            id: rootPaneId,
+            type: "terminal",
+          },
+        },
+      ],
+    };
+    set((state) => ({
+      projects: [...state.projects, newProject],
+      activeProjectId: newProject.id,
+      isNewProjectModalOpen: false,
+    }));
+  },
+
+  switchProject: (projectId) => {
+    set((state) => {
+      const project = state.projects.find((p) => p.id === projectId);
+      if (!project) return state;
+
+      const activeWindowId = project.activeWindowId;
+      const window =
+        project.windows.find((w) => w.id === activeWindowId) ||
+        project.windows[0];
+
+      let firstPaneId: string | null = null;
+      if (window) {
+        const findFirst = (node: PaneNode) => {
+          if (node.type === "terminal") {
+            firstPaneId = node.id;
+            return;
+          }
+          if (node.children.length > 0) findFirst(node.children[0]);
+        };
+        findFirst(window.rootPane);
+      }
+
+      return {
+        activeProjectId: projectId,
+        activePaneId: firstPaneId,
+      };
+    });
+  },
+
+  setActivePane: (id) => {
+    set((state) => {
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
+      );
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      newProjects[projectIndex].activePaneId = id;
+
+      return { projects: newProjects };
+    });
+  },
 
   splitPane: (paneId, direction) => {
     set((state) => {
-      const newProject = JSON.parse(JSON.stringify(state.project)) as Project;
-      const windowIndex = newProject.windows.findIndex(
-        (w) => w.id === newProject.activeWindowId,
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
+      );
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      const project = newProjects[projectIndex];
+      const windowIndex = project.windows.findIndex(
+        (w) => w.id === project.activeWindowId,
       );
       if (windowIndex === -1) return state;
 
-      const window = newProject.windows[windowIndex];
+      const window = project.windows[windowIndex];
       let newPaneId: string | null = null;
 
       const splitNode = (node: PaneNode): PaneNode => {
@@ -107,24 +175,32 @@ export const useTerminalStore = create<TerminalState>((set) => ({
       };
 
       window.rootPane = splitNode(window.rootPane);
+      if (newPaneId) {
+        project.activePaneId = newPaneId;
+      }
 
-      return {
-        project: newProject,
-        activePaneId: newPaneId ? newPaneId : state.activePaneId,
-      };
+      return { projects: newProjects };
     });
   },
 
   closePane: (paneId) => {
     invoke("close_pty", { paneId });
     set((state) => {
-      const newProject = JSON.parse(JSON.stringify(state.project)) as Project;
-      const windowIndex = newProject.windows.findIndex(
-        (w) => w.id === newProject.activeWindowId,
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
+      );
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      const project = newProjects[projectIndex];
+      const windowIndex = project.windows.findIndex(
+        (w) => w.id === project.activeWindowId,
       );
       if (windowIndex === -1) return state;
 
-      const window = newProject.windows[windowIndex];
+      const window = project.windows[windowIndex];
 
       const removeNode = (node: PaneNode): PaneNode | null => {
         if (node.type === "terminal") {
@@ -149,38 +225,92 @@ export const useTerminalStore = create<TerminalState>((set) => ({
       };
 
       const newRoot = removeNode(window.rootPane);
+
       if (!newRoot) {
-        const freshPaneId = uuidv4();
-        window.rootPane = { id: freshPaneId, type: "terminal" };
+        if (project.windows.length > 1) {
+          project.windows.splice(windowIndex, 1);
+          const prevIndex = windowIndex > 0 ? windowIndex - 1 : 0;
+          const prevWindow = project.windows[prevIndex];
+          project.activeWindowId = prevWindow.id;
+
+          let firstId: string | null = null;
+          const findFirst = (node: PaneNode) => {
+            if (node.type === "terminal") {
+              firstId = node.id;
+              return;
+            }
+            if (node.children.length > 0) findFirst(node.children[0]);
+          };
+          findFirst(prevWindow.rootPane);
+          project.activePaneId = firstId;
+        } else {
+          const freshPaneId = uuidv4();
+          window.rootPane = { id: freshPaneId, type: "terminal" };
+          project.activePaneId = freshPaneId;
+        }
       } else {
         window.rootPane = newRoot;
+        if (project.activePaneId === paneId) {
+          let firstId: string | null = null;
+          const findFirst = (node: PaneNode) => {
+            if (node.type === "terminal") {
+              firstId = node.id;
+              return;
+            }
+            if (node.children.length > 0) findFirst(node.children[0]);
+          };
+          findFirst(newRoot);
+          project.activePaneId = firstId;
+        }
       }
 
-      return { project: newProject };
+      return { projects: newProjects };
     });
   },
 
   addWindow: (type) => {
     set((state) => {
-      const newProject = JSON.parse(JSON.stringify(state.project)) as Project;
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
+      );
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      const project = newProjects[projectIndex];
       const windowId = uuidv4();
       const rootPaneId = uuidv4();
-      newProject.windows.push({
+      project.windows.push({
         id: windowId,
-        name: `Window ${newProject.windows.length + 1}`,
+        name:
+          type === "vim"
+            ? `Vim ${project.windows.length + 1}`
+            : type === "editor"
+              ? `Editor ${project.windows.length + 1}`
+              : `Window ${project.windows.length + 1}`,
         type,
         rootPane: { id: rootPaneId, type: "terminal" },
       });
-      newProject.activeWindowId = windowId;
-      return { project: newProject, activePaneId: rootPaneId };
+      project.activeWindowId = windowId;
+      project.activePaneId = rootPaneId;
+      return { projects: newProjects };
     });
   },
 
   switchWindow: (windowId) => {
     set((state) => {
-      const newProject = JSON.parse(JSON.stringify(state.project)) as Project;
-      newProject.activeWindowId = windowId;
-      const window = newProject.windows.find((w) => w.id === windowId);
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
+      );
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      const project = newProjects[projectIndex];
+      project.activeWindowId = windowId;
+      const window = project.windows.find((w) => w.id === windowId);
       let firstPaneId: string | null = null;
       const findFirst = (node: PaneNode) => {
         if (node.type === "terminal") {
@@ -190,25 +320,43 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         if (node.children.length > 0) findFirst(node.children[0]);
       };
       if (window) findFirst(window.rootPane);
-      return { project: newProject, activePaneId: firstPaneId };
+      project.activePaneId = firstPaneId;
+      return { projects: newProjects };
     });
   },
 
   setWindowType: (windowId, type) => {
     set((state) => {
-      const newProject = JSON.parse(JSON.stringify(state.project)) as Project;
-      const window = newProject.windows.find((w) => w.id === windowId);
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
+      );
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      const project = newProjects[projectIndex];
+      const window = project.windows.find((w) => w.id === windowId);
       if (window) window.type = type;
-      return { project: newProject };
+      return { projects: newProjects };
     });
   },
 
   focusDirection: (direction) => {
     set((state) => {
-      const window = state.project.windows.find(
-        (w) => w.id === state.project.activeWindowId,
+      const projectIndex = state.projects.findIndex(
+        (p) => p.id === state.activeProjectId,
       );
-      if (!window || !state.activePaneId) return state;
+      if (projectIndex === -1) return state;
+
+      const newProjects = JSON.parse(
+        JSON.stringify(state.projects),
+      ) as Project[];
+      const project = newProjects[projectIndex];
+      const window = project.windows.find(
+        (w) => w.id === project.activeWindowId,
+      );
+      if (!window || !project.activePaneId) return state;
 
       // Map terminals to virtual 2D space
       type Rect = { id: string; x: number; y: number; w: number; h: number };
@@ -240,7 +388,7 @@ export const useTerminalStore = create<TerminalState>((set) => ({
 
       calculateRects(window.rootPane, 0, 0, 100, 100);
 
-      const activeRect = rects.find((r) => r.id === state.activePaneId);
+      const activeRect = rects.find((r) => r.id === project.activePaneId);
       if (!activeRect) return state;
 
       // Find best candidate based on direction
@@ -273,18 +421,16 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         }
 
         if (isPossible) {
-          // Manhattan distance between centers
           const dist =
             Math.abs(targetCenterX - activeCenterX) +
             Math.abs(targetCenterY - activeCenterY);
 
-          // Apply a "bias" to favor candidates that are more aligned on the secondary axis
           const secondaryDist =
             direction === "h" || direction === "l"
               ? Math.abs(targetCenterY - activeCenterY)
               : Math.abs(targetCenterX - activeCenterX);
 
-          const totalScore = dist + secondaryDist * 2; // Penalty for misalignment
+          const totalScore = dist + secondaryDist * 2;
 
           if (totalScore < minDistance) {
             minDistance = totalScore;
@@ -294,10 +440,20 @@ export const useTerminalStore = create<TerminalState>((set) => ({
       });
 
       if (bestCandidateId) {
-        return { activePaneId: bestCandidateId };
+        project.activePaneId = bestCandidateId;
+        return { projects: newProjects };
       }
 
       return state;
     });
   },
 }));
+
+// Subscribe to store changes and save to disk
+useTerminalStore.subscribe((state) => {
+  const { projects, activeProjectId } = state;
+  const data = JSON.stringify({ projects, activeProjectId });
+  invoke("save_projects", { projectsJson: data }).catch((e) => {
+    console.error("Failed to save projects to disk:", e);
+  });
+});

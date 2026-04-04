@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 use tauri::AppHandle;
 use tauri::Emitter;
+use tauri::Manager;
 
 static PTY_MASTER: Lazy<Arc<Mutex<HashMap<String, Box<dyn MasterPty + Send>>>>> =
     Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
@@ -14,7 +15,7 @@ static PTY_WRITER: Lazy<Arc<Mutex<HashMap<String, Box<dyn Write + Send>>>>> =
     Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
 
 #[tauri::command]
-fn start_shell(app: AppHandle, pane_id: String, rows: u16, cols: u16) {
+fn start_shell(app: AppHandle, pane_id: String, rows: u16, cols: u16, cwd: Option<String>, command: Option<String>) {
     {
         let master = PTY_MASTER.lock().unwrap();
         if master.contains_key(&pane_id) {
@@ -36,15 +37,41 @@ fn start_shell(app: AppHandle, pane_id: String, rows: u16, cols: u16) {
         })
         .unwrap();
 
-    let (shell, args) = if cfg!(windows) {
+    let (shell, mut args) = if cfg!(windows) {
         ("cmd.exe", vec![])
     } else {
         ("zsh", vec!["-l"])
     };
 
+    if let Some(ref cmd_str) = command {
+        if !cfg!(windows) {
+            args.push("-c");
+            args.push(cmd_str);
+        }
+    }
+
     let mut cmd = CommandBuilder::new(shell);
     cmd.args(args);
     cmd.env("TERM", "xterm-256color");
+
+    if let Some(cwd) = cwd {
+        let expanded_path = if cwd.starts_with('~') {
+            if let Some(home) = std::env::var_os("HOME") {
+                let mut p = std::path::PathBuf::from(home);
+                if cwd.len() > 1 {
+                    p.push(&cwd[2..]);
+                }
+                p
+            } else {
+                std::path::PathBuf::from(cwd)
+            }
+        } else {
+            std::path::PathBuf::from(cwd)
+        };
+        if expanded_path.exists() {
+            cmd.cwd(expanded_path);
+        }
+    }
 
     let mut child = pair.slave.spawn_command(cmd).unwrap();
 
@@ -110,6 +137,186 @@ fn close_pty(pane_id: String) {
     PTY_WRITER.lock().unwrap().remove(&pane_id);
 }
 
+#[tauri::command]
+fn list_directories(path: String) -> Vec<String> {
+    let path = if path.starts_with('~') {
+        if let Some(home) = std::env::var_os("HOME") {
+            let mut p = std::path::PathBuf::from(home);
+            if path.len() > 1 {
+                p.push(&path[2..]);
+            }
+            p
+        } else {
+            std::path::PathBuf::from(path)
+        }
+    } else {
+        std::path::PathBuf::from(path)
+    };
+
+    if let Ok(entries) = std::fs::read_dir(path) {
+        entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                if entry.file_type().ok()?.is_dir() {
+                    Some(entry.file_name().to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    } else {
+        vec![]
+    }
+}
+
+#[derive(serde::Serialize)]
+struct FileNode {
+    name: String,
+    path: String,
+    relative_path: String,
+    is_dir: bool,
+    children: Option<Vec<FileNode>>,
+}
+
+#[tauri::command]
+fn list_files_recursive(path: String) -> Vec<FileNode> {
+    let root_path = if path.starts_with('~') {
+        if let Some(home) = std::env::var_os("HOME") {
+            let mut p = std::path::PathBuf::from(home);
+            if path.len() > 1 {
+                p.push(&path[2..]);
+            }
+            p
+        } else {
+            std::path::PathBuf::from(&path)
+        }
+    } else {
+        std::path::PathBuf::from(&path)
+    };
+
+    fn read_dir_recursive(path: &std::path::Path, root: &std::path::Path) -> Vec<FileNode> {
+        let mut nodes = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == ".git" || name == "node_modules" || name == "target" || name == "dist" {
+                    continue;
+                }
+                let path_buf = entry.path();
+                let is_dir = path_buf.is_dir();
+                let relative_path = path_buf
+                    .strip_prefix(root)
+                    .unwrap_or(&path_buf)
+                    .to_string_lossy()
+                    .to_string();
+                
+                let children = if is_dir {
+                    Some(read_dir_recursive(&path_buf, root))
+                } else {
+                    None
+                };
+                
+                nodes.push(FileNode {
+                    name,
+                    path: path_buf.to_string_lossy().to_string(),
+                    relative_path,
+                    is_dir,
+                    children,
+                });
+            }
+        }
+        nodes.sort_by(|a, b| {
+            if a.is_dir != b.is_dir {
+                b.is_dir.cmp(&a.is_dir)
+            } else {
+                a.name.to_lowercase().cmp(&b.name.to_lowercase())
+            }
+        });
+        nodes
+    }
+
+    read_dir_recursive(&root_path, &root_path)
+}
+
+#[tauri::command]
+fn list_files_flat(path: String) -> Vec<FileNode> {
+    let root_path = if path.starts_with('~') {
+        if let Some(home) = std::env::var_os("HOME") {
+            let mut p = std::path::PathBuf::from(home);
+            if path.len() > 1 {
+                p.push(&path[2..]);
+            }
+            p
+        } else {
+            std::path::PathBuf::from(&path)
+        }
+    } else {
+        std::path::PathBuf::from(&path)
+    };
+
+    let mut nodes = Vec::new();
+    for result in ignore::WalkBuilder::new(&root_path)
+        .hidden(false)
+        .git_ignore(true)
+        .build()
+    {
+        if let Ok(entry) = result {
+            let path_buf = entry.path();
+            if path_buf.is_file() {
+                let name = path_buf
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                
+                let relative_path = path_buf
+                    .strip_prefix(&root_path)
+                    .unwrap_or(path_buf)
+                    .to_string_lossy()
+                    .to_string();
+
+                nodes.push(FileNode {
+                    name,
+                    path: path_buf.to_string_lossy().to_string(),
+                    relative_path,
+                    is_dir: false,
+                    children: None,
+                });
+            }
+        }
+    }
+    nodes
+}
+
+#[tauri::command]
+fn read_file_content(path: String) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn write_file_content(path: String, content: String) -> Result<(), String> {
+    std::fs::write(path, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_projects(app: AppHandle, projects_json: String) -> Result<(), String> {
+    let config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    if !config_dir.exists() {
+        let _ = std::fs::create_dir_all(&config_dir);
+    }
+    let config_path = config_dir.join("projects.json");
+    std::fs::write(config_path, projects_json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn load_projects(app: AppHandle) -> Result<String, String> {
+    let config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let config_path = config_dir.join("projects.json");
+    if !config_path.exists() {
+        return Ok("[]".to_string());
+    }
+    std::fs::read_to_string(config_path).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -137,7 +344,14 @@ pub fn run() {
             start_shell,
             write_to_pty,
             resize_pty,
-            close_pty
+            close_pty,
+            list_directories,
+            list_files_recursive,
+            list_files_flat,
+            read_file_content,
+            write_file_content,
+            save_projects,
+            load_projects
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
