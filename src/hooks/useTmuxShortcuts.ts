@@ -75,9 +75,19 @@ export const useTmuxShortcuts = () => {
           setFuzzyPickerConfig({
             placeholder: "New window type...",
             items: [
-              { id: "terminal", name: "New Terminal Window", type: "action", icon: "󰆍" },
+              {
+                id: "terminal",
+                name: "New Terminal Window",
+                type: "action",
+                icon: "󰆍",
+              },
               { id: "vim", name: "New Vim Window", type: "action", icon: "󰿏" },
-              { id: "editor", name: "New Editor Window", type: "action", icon: "󰿏" },
+              {
+                id: "editor",
+                name: "New Editor Window",
+                type: "action",
+                icon: "󰿏",
+              },
             ],
             searchKeys: ["name"],
             onSelect: (item) => {

@@ -34,7 +34,7 @@ const getFileIcon = (name: string, isDir: boolean, isExpanded: boolean) => {
     case "rs":
       return { icon: "󱘗", color: "text-orange-500/80" };
     case "json":
-      return { icon: "󬩊", color: "text-yellow-200/70" };
+      return { icon: "\ueb0f", color: "text-yellow-200/70" };
     case "md":
       return { icon: "󰍔", color: "text-blue-300/70" };
     case "css":
@@ -94,8 +94,8 @@ const FileExplorer = ({ projectPath, onFileSelect }: FileExplorerProps) => {
       <div key={node.path}>
         <div
           className={cn(
-            "flex items-center gap-2 px-3 py-1 cursor-pointer hover:bg-blue-400/5 transition-all text-[11px] font-mono whitespace-nowrap group",
-            node.is_dir ? "text-zinc-300" : "text-zinc-400 hover:text-zinc-200"
+            "flex items-center gap-2 px-3 py-1/2 cursor-pointer hover:bg-blue-400/5 transition-all text-[11px] font-mono whitespace-nowrap group",
+            node.is_dir ? "text-zinc-300" : "text-zinc-400 hover:text-zinc-200",
           )}
           style={{ paddingLeft: `${level * 12 + 12}px` }}
           onClick={() => {
@@ -106,17 +106,19 @@ const FileExplorer = ({ projectPath, onFileSelect }: FileExplorerProps) => {
             }
           }}
         >
-          <span className={cn(
-            "w-4 transition-colors text-sm flex items-center justify-center",
-            color,
-            !node.is_dir && "opacity-80 group-hover:opacity-100"
-          )}>
+          <span
+            className={cn(
+              "w-4 transition-colors text-lg font-bold flex items-center justify-center",
+              color,
+              !node.is_dir && "opacity-80 group-hover:opacity-100",
+            )}
+          >
             {icon}
           </span>
           <span className="truncate tracking-tight">{node.name}</span>
         </div>
         {node.is_dir && isExpanded && node.children && (
-          <div className="border-l border-white/[0.03] ml-[19px]">
+          <div className="border-l border-white/[0.03] ml-[10px]">
             {node.children.map((child) => renderNode(child, level + 1))}
           </div>
         )}
@@ -125,9 +127,11 @@ const FileExplorer = ({ projectPath, onFileSelect }: FileExplorerProps) => {
   };
 
   return (
-    <div 
-      className="w-64 flex flex-col bg-zinc-900/80 backdrop-blur-sm rounded-lg border border-white/5 shadow-2xl overflow-hidden h-full"
-      style={{ fontFamily: "'Hack Nerd Font Mono', 'Hack Nerd Font', monospace" }}
+    <div
+      className="w-auto flex-col bg-zinc-900/80 backdrop-blur-sm rounded-lg border border-white/5 shadow-2xl overflow-hidden h-full"
+      style={{
+        fontFamily: "'Hack Nerd Font Mono', 'Hack Nerd Font', monospace",
+      }}
     >
       <div className="h-8 flex items-center px-4 border-b border-white/5 bg-black/20 shrink-0">
         <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">

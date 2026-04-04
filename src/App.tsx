@@ -15,6 +15,7 @@ const App = () => {
 
   const projects = useTerminalStore((state) => state.projects);
   const activeProjectId = useTerminalStore((state) => state.activeProjectId);
+  const hasInitialized = useTerminalStore((state) => state.hasInitialized);
   const activeProject = projects.find((p) => p.id === activeProjectId);
   const activePaneId = activeProject?.activePaneId;
   const setActivePane = useTerminalStore((state) => state.setActivePane);
@@ -47,7 +48,9 @@ const App = () => {
 
   return (
     <main className="bg-[#080808] h-screen w-screen overflow-hidden flex flex-col box-border p-2 gap-2">
-      {activeProject ? (
+      {!hasInitialized ? (
+        <div className="flex-1 bg-[#080808]" />
+      ) : activeProject ? (
         <>
           <div className="flex-1 w-full min-h-0 relative">
             {activeWindow && <PaneRenderer node={activeWindow.rootPane} />}

@@ -45,7 +45,7 @@ const Modal: React.FC<ModalProps> = ({
     <div
       className={cn(
         "fixed inset-0 z-[100] flex items-start justify-center pt-24 bg-black/40 backdrop-blur-[2px] transition-all duration-200",
-        overlayClassName
+        overlayClassName,
       )}
       onClick={onClose}
     >
@@ -53,7 +53,7 @@ const Modal: React.FC<ModalProps> = ({
         ref={modalRef}
         className={cn(
           "w-full max-w-xl bg-zinc-900/90 backdrop-blur-md border border-white/10 rounded-xl shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200",
-          className
+          className,
         )}
         onClick={(e) => e.stopPropagation()}
       >

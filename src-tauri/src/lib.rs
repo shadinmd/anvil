@@ -2,11 +2,11 @@ use once_cell::sync::Lazy;
 use portable_pty::{CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
-use tauri::AppHandle;
 use tauri::Emitter;
-use tauri::Manager;
+use tauri::{AppHandle, Manager};
 
 static PTY_MASTER: Lazy<Arc<Mutex<HashMap<String, Box<dyn MasterPty + Send>>>>> =
     Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
@@ -14,8 +14,131 @@ static PTY_MASTER: Lazy<Arc<Mutex<HashMap<String, Box<dyn MasterPty + Send>>>>> 
 static PTY_WRITER: Lazy<Arc<Mutex<HashMap<String, Box<dyn Write + Send>>>>> =
     Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
 
+static LSP_WRITERS: Lazy<Arc<Mutex<HashMap<String, std::process::ChildStdin>>>> =
+    Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
+
 #[tauri::command]
-fn start_shell(app: AppHandle, pane_id: String, rows: u16, cols: u16, cwd: Option<String>, command: Option<String>) {
+fn start_lsp(
+    app: AppHandle,
+    language_id: String,
+    command: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    {
+        let writers = LSP_WRITERS.lock().unwrap();
+        if writers.contains_key(&language_id) {
+            return Ok(());
+        }
+    }
+
+    let mut cmd = std::process::Command::new(&command);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(cwd) = cwd {
+        let expanded_path = if cwd.starts_with('~') {
+            if let Some(home) = std::env::var_os("HOME") {
+                let mut p = std::path::PathBuf::from(home);
+                if cwd.len() > 1 {
+                    p.push(&cwd[2..]);
+                }
+                p
+            } else {
+                std::path::PathBuf::from(cwd)
+            }
+        } else {
+            std::path::PathBuf::from(cwd)
+        };
+        if expanded_path.exists() {
+            cmd.current_dir(expanded_path);
+        }
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn LSP {}: {}", command, e))?;
+
+    let stdin = child.stdin.take().ok_or("Failed to open stdin")?;
+    let mut stdout = child.stdout.take().ok_or("Failed to open stdout")?;
+    let mut stderr = child.stderr.take().ok_or("Failed to open stderr")?;
+
+    LSP_WRITERS
+        .lock()
+        .unwrap()
+        .insert(language_id.clone(), stdin);
+
+    let app_handle = app.clone();
+    let lang_id_out = language_id.clone();
+
+    // Read stdout
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 8192];
+        let event_name = format!("lsp:message:{}", lang_id_out);
+        loop {
+            match stdout.read(&mut buffer) {
+                Ok(n) if n > 0 => {
+                    let data = String::from_utf8_lossy(&buffer[..n]).to_string();
+                    let _ = app_handle.emit(&event_name, data);
+                }
+                _ => break,
+            }
+        }
+    });
+
+    let lang_id_err = language_id.clone();
+    let app_handle_err = app.clone();
+    // Read stderr for debugging and emit to frontend
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 8192];
+        let event_name = format!("lsp:stderr:{}", lang_id_err);
+        loop {
+            match stderr.read(&mut buffer) {
+                Ok(n) if n > 0 => {
+                    let err = String::from_utf8_lossy(&buffer[..n]).to_string();
+                    eprintln!("LSP [{}] stderr: {}", lang_id_err, err);
+                    let _ = app_handle_err.emit(&event_name, err);
+                }
+                _ => break,
+            }
+        }
+    });
+
+    let app_handle_exit = app.clone();
+    let lang_id_exit = language_id.clone();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        LSP_WRITERS.lock().unwrap().remove(&lang_id_exit);
+        let _ = app_handle_exit.emit(&format!("lsp:exit:{}", lang_id_exit), ());
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+fn write_to_lsp(language_id: String, message: String) -> Result<(), String> {
+    if let Some(writer) = LSP_WRITERS.lock().unwrap().get_mut(&language_id) {
+        writer
+            .write_all(message.as_bytes())
+            .map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err(format!("LSP writer not found for {}", language_id))
+    }
+}
+
+#[tauri::command]
+fn start_shell(
+    app: AppHandle,
+    pane_id: String,
+    rows: u16,
+    cols: u16,
+    cwd: Option<String>,
+    command: Option<String>,
+) {
     {
         let master = PTY_MASTER.lock().unwrap();
         if master.contains_key(&pane_id) {
@@ -78,7 +201,10 @@ fn start_shell(app: AppHandle, pane_id: String, rows: u16, cols: u16, cwd: Optio
     let reader = pair.master.try_clone_reader().unwrap();
     let writer = pair.master.take_writer().unwrap();
 
-    PTY_MASTER.lock().unwrap().insert(pane_id.clone(), pair.master);
+    PTY_MASTER
+        .lock()
+        .unwrap()
+        .insert(pane_id.clone(), pair.master);
     PTY_WRITER.lock().unwrap().insert(pane_id.clone(), writer);
 
     let app_handle = app.clone();
@@ -209,13 +335,13 @@ fn list_files_recursive(path: String) -> Vec<FileNode> {
                     .unwrap_or(&path_buf)
                     .to_string_lossy()
                     .to_string();
-                
+
                 let children = if is_dir {
                     Some(read_dir_recursive(&path_buf, root))
                 } else {
                     None
                 };
-                
+
                 nodes.push(FileNode {
                     name,
                     path: path_buf.to_string_lossy().to_string(),
@@ -267,7 +393,7 @@ fn list_files_flat(path: String) -> Vec<FileNode> {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                
+
                 let relative_path = path_buf
                     .strip_prefix(&root_path)
                     .unwrap_or(path_buf)
@@ -317,9 +443,134 @@ fn load_projects(app: AppHandle) -> Result<String, String> {
     std::fs::read_to_string(config_path).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_semantic_tokens(language: String, content: String) -> Result<Vec<u32>, String> {
+    let mut parser = tree_sitter::Parser::new();
+
+    let ts_lang = match language.as_str() {
+        "rust" => tree_sitter_rust::language(),
+        "typescript" => tree_sitter_typescript::language_typescript(),
+        "tsx" => tree_sitter_typescript::language_tsx(),
+        "javascript" | "jsx" => tree_sitter_javascript::language(),
+        "toml" => tree_sitter_toml::language(),
+        _ => return Err(format!("Unsupported language: {}", language)),
+    };
+
+    parser.set_language(ts_lang).map_err(|e| e.to_string())?;
+    let tree = parser
+        .parse(&content, None)
+        .ok_or("Failed to parse content")?;
+
+    fn get_token_type(kind: &str) -> Option<u32> {
+        match kind {
+            "comment" | "line_comment" | "block_comment" => Some(0),
+            "string" | "string_literal" | "raw_string_literal" | "string_content" => Some(1),
+            "keyword" | "let" | "const" | "fn" | "function" | "type" | "interface" | "enum"
+            | "struct" | "impl" | "use" | "mod" | "pub" | "crate" | "async" | "await" | "match"
+            | "if" | "else" | "for" | "loop" | "while" | "return" | "break" | "continue" => Some(2),
+            "number" | "integer_literal" | "float_literal" | "integer" | "float" => Some(3),
+            "boolean" => Some(4),
+            "operator" | "=" | "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<="
+            | ">=" | "&&" | "||" | "!" | "&" | "|" | "^" | "<<" | ">>" | "+=" | "-=" | "*="
+            | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "=>" | "->" | "[" | "]"
+            | "{" | "}" | "." | "," => Some(5),
+            "type_identifier" | "primitive_type" => Some(7),
+            "struct_specifier" => Some(8),
+            "class_declaration" | "class" => Some(9),
+            "interface_declaration" => Some(10),
+            "enum_declaration" => Some(11),
+            "function_item" | "function_declaration" | "call_expression" | "identifier"
+                if kind.contains("function") =>
+            {
+                Some(13)
+            }
+            "method_declaration" | "method_definition" => Some(14),
+            "macro_definition" | "macro_invocation" => Some(15),
+            "variable_declaration" | "identifier" | "bare_key" | "quoted_key" => Some(16),
+            "parameter" | "formal_parameters" => Some(17),
+            "property_identifier" | "field_identifier" => Some(18),
+            _ => None,
+        }
+    }
+
+    let mut raw_tokens = Vec::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        let child_count = node.child_count();
+        if child_count == 0 {
+            let kind = node.kind();
+            if let Some(token_type) = get_token_type(kind) {
+                let start = node.start_position();
+                let end = node.end_position();
+                if start.row == end.row {
+                    raw_tokens.push((
+                        start.row as u32,
+                        start.column as u32,
+                        (end.column - start.column) as u32,
+                        token_type,
+                    ));
+                }
+            }
+        } else {
+            for i in (0..child_count).rev() {
+                stack.push(node.child(i).unwrap());
+            }
+        }
+    }
+
+    raw_tokens.sort_by(|a, b| {
+        if a.0 != b.0 {
+            a.0.cmp(&b.0)
+        } else {
+            a.1.cmp(&b.1)
+        }
+    });
+
+    let mut delta_tokens = Vec::new();
+    let mut last_line = 0;
+    let mut last_start = 0;
+
+    // De-duplicate/de-overlap tokens on the same line
+    let mut filtered_tokens = Vec::new();
+    if !raw_tokens.is_empty() {
+        let mut current = raw_tokens[0];
+        for next in raw_tokens.into_iter().skip(1) {
+            if next.0 == current.0 {
+                // Same line, check overlap
+                if next.1 < current.1 + current.2 {
+                    // Overlap! If this happens, skip the one that starts later
+                    continue;
+                }
+            }
+            filtered_tokens.push(current);
+            current = next;
+        }
+        filtered_tokens.push(current);
+    }
+
+    for (line, char, length, token_type) in filtered_tokens {
+        let delta_line = line - last_line;
+        let delta_start = if delta_line == 0 {
+            char.saturating_sub(last_start)
+        } else {
+            char
+        };
+        delta_tokens.push(delta_line);
+        delta_tokens.push(delta_start);
+        delta_tokens.push(length);
+        delta_tokens.push(token_type);
+        delta_tokens.push(0);
+        last_line = line;
+        last_start = char;
+    }
+
+    Ok(delta_tokens)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let handle = app.handle();
             let quit_i = PredefinedMenuItem::quit(handle, None)?;
@@ -351,7 +602,10 @@ pub fn run() {
             read_file_content,
             write_file_content,
             save_projects,
-            load_projects
+            load_projects,
+            start_lsp,
+            write_to_lsp,
+            get_semantic_tokens
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

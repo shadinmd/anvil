@@ -15,7 +15,9 @@ interface PaneRendererProps {
 
 const PaneRenderer: FC<PaneRendererProps> = ({ node }) => {
   const windowType = useTerminalStore((state) => {
-    const activeProject = state.projects.find((p) => p.id === state.activeProjectId);
+    const activeProject = state.projects.find(
+      (p) => p.id === state.activeProjectId,
+    );
     const activeWindow = activeProject?.windows.find(
       (w) => w.id === activeProject.activeWindowId,
     );

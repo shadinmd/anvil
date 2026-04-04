@@ -11,6 +11,7 @@ export interface FuzzyPickerConfig<T = any> {
 export interface TerminalState {
   projects: Project[];
   activeProjectId: string;
+  hasInitialized: boolean;
   isCommandMode: boolean;
   setCommandMode: (isCommandMode: boolean) => void;
   fuzzyPickerConfig: FuzzyPickerConfig | null;

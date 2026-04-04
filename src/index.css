@@ -1,8 +1,71 @@
 @import "tailwindcss";
 
+@theme {
+	--font-sans: "Hack Nerd Font", sans-serif;
+	--font-mono: "Hack Nerd Font Mono", monospace;
+}
+
+@font-face {
+	font-family: "Hack Nerd Font";
+	src: url("./assets/HackNerdFont-Regular.ttf") format("truetype");
+	font-style: normal;
+	font-weight: 400;
+}
+
+@font-face {
+	font-family: "Hack Nerd Font";
+	src: url("./assets/HackNerdFont-Bold.ttf") format("truetype");
+	font-style: normal;
+	font-weight: 700;
+}
+
+@font-face {
+	font-family: "Hack Nerd Font";
+	src: url("./assets/HackNerdFont-Italic.ttf") format("truetype");
+	font-style: italic;
+	font-weight: 400;
+}
+
+@font-face {
+	font-family: "Hack Nerd Font";
+	src: url("./assets/HackNerdFont-BoldItalic.ttf") format("truetype");
+	font-style: italic;
+	font-weight: 700;
+}
+
+
+@font-face {
+	font-family: "Hack Nerd Font Mono";
+	src: url("./assets/HackNerdFontMono-Regular.ttf") format("truetype");
+	font-style: normal;
+	font-weight: 400;
+}
+
+@font-face {
+	font-family: "Hack Nerd Font Mono";
+	src: url("./assets/HackNerdFontMono-Bold.ttf") format("truetype");
+	font-style: normal;
+	font-weight: 700;
+}
+
+@font-face {
+	font-family: "Hack Nerd Font Mono";
+	src: url("./assets/HackNerdFontMono-Italic.ttf") format("truetype");
+	font-style: italic;
+	font-weight: 400;
+}
+
+@font-face {
+	font-family: "Hack Nerd Font Mono";
+	src: url("./assets/HackNerdFontMono-BoldItalic.ttf") format("truetype");
+	font-style: italic;
+	font-weight: 700;
+}
+
+
 body {
-  font-family: "Hack Nerd Font Mono", monospace;
-  background-color: #000;
-  margin: 0;
-  padding: 0;
+	font-family: "Hack Nerd Font Mono", monospace;
+	background-color: #000;
+	margin: 0;
+	padding: 0;
 }

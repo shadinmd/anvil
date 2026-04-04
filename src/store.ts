@@ -9,6 +9,7 @@ import { TerminalState } from "./types/TerminalState";
 export const useTerminalStore = create<TerminalState>((set) => ({
   projects: [],
   activeProjectId: "",
+  hasInitialized: false,
   isCommandMode: false,
   fuzzyPickerConfig: null,
   isNewProjectModalOpen: false,
@@ -25,10 +26,14 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         set({
           projects: data.projects,
           activeProjectId: data.activeProjectId || "",
+          hasInitialized: true,
         });
+      } else {
+        set({ hasInitialized: true });
       }
     } catch (e) {
       console.error("Failed to initialize store from disk:", e);
+      set({ hasInitialized: true });
     }
   },
 
@@ -48,6 +53,7 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         ...(project.editorStates[paneId] || {
           filePath: null,
           showExplorer: true,
+          showLspStats: false,
         }),
         ...editorState,
       };
